@@ -1,0 +1,92 @@
+# Profile cards settings.
+# Edit this file and push. The "Profile cards" workflow redraws the cards in cards/.
+
+[general]
+# Which commits count towards the lines-of-code numbers: "all", or a span such as "1y", "6m", "90d".
+time_range = "all"
+
+# "changed" = lines added + lines removed; "added" = lines added only.
+loc_metric = "changed"
+
+# Count private repositories your token can read (your own, and organisations you belong to).
+include_private = true
+
+# How private repositories show up on the "Top repositories" card:
+#   "group" = one "Private repos (N)" row, names never shown (recommended)
+#   "hide"  = left off that card, but still counted in totals and languages
+#   "show"  = real names (only if you're happy to publish them)
+private_repos = "group"
+
+# Forks are skipped by default, so contributions you sent upstream aren't counted twice.
+include_forks = false
+
+# Repositories to skip, e.g. ["your-username/old-experiment", "some-org/*"].
+exclude_repos = []
+
+# Languages left out of every card (data, markup and prose).
+exclude_languages = ["JSON", "YAML", "Markdown", "MDX", "XML", "TOML", "Text", "CSV", "SVG", "Jupyter Notebook"]
+
+# Files and folders that aren't hand-written code (gitignore-style patterns).
+#   "name"  any file or folder with that name     "dir/"  everything inside such folders
+#   "a/b"   anchored to the repository root       "**/"   any number of folders
+exclude_paths = [
+  # dependency, build and output folders
+  "node_modules/", "bower_components/", "vendor/", "third_party/", "Pods/",
+  "dist/", "build/", "out/", "bin/", "obj/", "target/", ".next/", ".nuxt/",
+  "coverage/", "__pycache__/", ".venv/", "venv/", "**/wwwroot/lib/",
+  # lock files and minified or generated code
+  "*.lock", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+  "packages.lock.json", "go.sum", "*.min.js", "*.min.css", "*.map",
+  "*.Designer.cs", "*ModelSnapshot.cs", "*.g.cs", "*.g.i.cs", "*.generated.*",
+  "*.pb.go", "*_pb2.py", "*.snap",
+]
+
+# A single file change bigger than this in one commit is treated as generated or vendored and skipped.
+max_lines_per_file = 5000
+
+# Repositories bigger than this (in MB) are skipped to keep the run fast.
+max_repo_size_mb = 2000
+
+# Teach it extra file extensions, or recolour a language:
+# extra_extensions = { ".cshtml" = "Razor" }
+# language_colors = { "Razor" = "#512be4" }
+extra_extensions = {}
+language_colors = {}
+
+[theme]
+# auto (follows the viewer's light/dark setting), transparent, light, dark, dimmed, tokyonight, dracula, nord
+name = "auto"
+hide_border = false
+border_radius = 10
+
+# Override any colour slot: bg, border, title, text, muted, track, added, removed, accent
+# [theme.colors]
+# title = "#8957e5"
+
+[layout]
+# Cards that sit side by side in README.md get the same height so their edges line up.
+# Change this if you rearrange the README; use [] to turn it off.
+match_heights = [["overview", "languages"], ["repositories", "activity"]]
+
+[cards.overview]
+enabled = true
+title = ""        # default: "<your name>'s GitHub stats"
+# Any of: "stars", "commits", "prs", "issues", "repos", "contributions", "streak"
+hide = []
+
+[cards.languages]
+enabled = true
+title = ""        # default: "Most used languages"
+count = 8
+layout = "compact"   # "compact" (stacked bar + legend) or "bars" (one bar per language)
+show_percent = true
+
+[cards.repositories]
+enabled = true
+title = ""        # default: "Top repositories"
+count = 6
+
+[cards.activity]
+enabled = true
+title = ""        # default: "Coding activity"
+months = 12
