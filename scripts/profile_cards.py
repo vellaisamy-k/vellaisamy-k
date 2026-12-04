@@ -111,11 +111,12 @@ DEFAULTS: dict = {
         },
         "repositories": {"enabled": True, "title": "", "count": 6},
         "activity": {"enabled": True, "title": "", "months": 12},
+        "skyline": {"enabled": True, "title": ""},
     },
 }
 
 FREEFORM_TABLES = {"colors", "extra_extensions", "language_colors"}   # tables taken as written
-CARD_NAMES = ["banner", "overview", "languages", "repositories", "activity"]
+CARD_NAMES = ["banner", "skyline", "overview", "languages", "repositories", "activity"]
 OVERVIEW_ITEMS = ["stars", "commits", "prs", "issues", "repos", "contributions", "streak"]
 PALETTE_KEYS = ["bg", "border", "title", "text", "muted", "track", "added", "removed", "accent", "accent2"]
 HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
@@ -195,6 +196,8 @@ def _validate(cfg: dict) -> None:
         need(isinstance(c[name]["enabled"], bool), f"cards.{name}.enabled must be true or false.")
         need(isinstance(c[name]["title"], str), f"cards.{name}.title must be text.")
     need(isinstance(c["banner"]["enabled"], bool), "cards.banner.enabled must be true or false.")
+    need(isinstance(c["skyline"]["enabled"], bool), "cards.skyline.enabled must be true or false.")
+    need(isinstance(c["skyline"]["title"], str), "cards.skyline.title must be text.")
     prof = cfg["profile"]
     need(isinstance(prof["name"], str) and len(prof["name"]) <= 16, "profile.name must be text of 16 characters or fewer.")
     need(isinstance(prof["role"], str), "profile.role must be text.")
@@ -765,6 +768,7 @@ class Stats:
     repos: list[RepoTotals] = field(default_factory=list)
     months: dict[str, Totals] = field(default_factory=dict)
     month_order: list[str] = field(default_factory=list)
+    calendar: list[tuple[str, int]] = field(default_factory=list)   # (YYYY-MM-DD, contributions), past year
 
     @property
     def display_name(self) -> str:
@@ -819,7 +823,7 @@ def collect(cfg: dict, gh: GitHub, token: str, server_url: str) -> Stats:
         followers=viewer["followers"]["totalCount"],
         prs=viewer["pullRequests"]["totalCount"], issues=viewer["issues"]["totalCount"],
         contributions=viewer["contributionsCollection"]["contributionCalendar"]["totalContributions"],
-        current_streak=current, longest_streak=longest, month_order=month_list,
+        current_streak=current, longest_streak=longest, month_order=month_list, calendar=sorted(calendar_days),
     )
     stats.months = {key: Totals() for key in month_list}
 
@@ -1652,6 +1656,151 @@ def render_banner(stats: Stats, cfg: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Contribution skyline: the past year as a lit 3D city at night
+# ---------------------------------------------------------------------------
+
+SKY = dict(bg="#0b1f3a", edge="#1d3a64", ink="#f4f6fa", muted="#8fa3c2", ground="#0f2747",
+           tile="#163259", beacon="#ff5a5f")
+# Night city: navy buildings get lighter with activity, rooftops glow from dim amber to signage yellow.
+SKY_LEVELS = ["#163259", "#7a6424", "#b38b20", "#e3aa1c", "#ffc629"]   # rooftop glow, none -> busiest
+SKY_WALLS = ["#163259", "#1d3c68", "#224677", "#285188", "#2e5c99"]    # front walls, none -> busiest
+
+
+def _mix(color: str, target: str, amount: float) -> str:
+    a, b = _hex_to_rgb(color), _hex_to_rgb(target)
+    return _rgb_to_hex(tuple(x + (y - x) * amount for x, y in zip(a, b, strict=True)))  # type: ignore[arg-type]
+
+
+def contribution_levels(counts: list[int]) -> list[int]:
+    """GitHub-style levels 0-4 from quartiles of the non-zero days."""
+    busy = sorted(c for c in counts if c > 0)
+    if not busy:
+        return [0] * len(counts)
+    q = [busy[min(len(busy) - 1, int(len(busy) * f))] for f in (0.25, 0.5, 0.75)]
+    return [0 if c <= 0 else 1 if c <= q[0] else 2 if c <= q[1] else 3 if c <= q[2] else 4 for c in counts]
+
+
+def render_skyline(stats: Stats, cfg: dict) -> str:
+    W, H = BANNER_W, 268
+    days = sorted(stats.calendar)[-371:]
+    title = cfg["cards"]["skyline"]["title"] or "Contribution skyline"
+    counts = [c for _, c in days]
+    total = stats.contributions or sum(counts)
+    css_rules = [
+        font_face_css(),
+        f"svg{{font-family:{FONT_FAMILY};font-weight:500}}",
+        f".t{{font-size:18px;font-weight:600;fill:{SKY['ink']}}}.s{{font-size:13px;fill:{SKY['muted']}}}",
+        f".m{{font-size:11px;fill:{SKY['muted']}}}",
+        ".tw{transform-box:fill-box;transform-origin:50% 100%;animation:rise .9s cubic-bezier(.2,.9,.25,1) both}",
+        "@keyframes rise{from{transform:scaleY(0)}to{transform:none}}",
+        # beacon: switches on once its building has risen, then blinks (blink has no backwards fill)
+        ".bc{animation-name:on,blink;animation-duration:.3s,1.6s;animation-timing-function:ease-out,ease-in-out;"
+        "animation-iteration-count:1,infinite;animation-fill-mode:both,none}",
+        "@keyframes on{from{opacity:0}to{opacity:1}}@keyframes blink{0%,100%{opacity:1}55%{opacity:.15}}",
+        ".pl{animation:fly 16s linear 2.4s infinite both}",
+        # flight path stays in the clear band between the header text and the tallest possible building
+        "@keyframes fly{0%{transform:translate(-70px,84px) rotate(-1.5deg)}"
+        "48%,100%{transform:translate(940px,60px) rotate(-1.5deg)}}",
+        "@media (prefers-reduced-motion:reduce){.tw,.bc{animation:none}"
+        ".pl{animation:none;transform:translate(690px,62px) rotate(-1.5deg)}}",
+    ]
+    body: list[str] = []
+
+    if days:
+        first = dt.date.fromisoformat(days[0][0])
+        sunday = first - dt.timedelta(days=(first.weekday() + 1) % 7)
+        n_weeks = (dt.date.fromisoformat(days[-1][0]) - sunday).days // 7 + 1
+        cw, fw, ddx, ddy = 12.6, 9.6, 6.0, 4.2          # week pitch, tower width, depth step per weekday
+        fdx, fdy = ddx * 0.78, ddy * 0.78                 # tower footprint depth
+        max_h = 92.0
+        grid_w = n_weeks * cw + 7 * ddx
+        ox, base = (W - grid_w) / 2, H - 40
+        peak = max(counts) or 1
+        levels = contribution_levels(counts)
+        busiest = counts.index(peak) if peak > 0 else -1
+
+        # ground plane
+        g0 = (ox - 8, base + 5)
+        body.append(f'<polygon fill="{SKY["ground"]}" points="{g0[0]:.1f},{g0[1]:.1f} '
+                    f'{ox + n_weeks * cw + 4:.1f},{g0[1]:.1f} {ox + n_weeks * cw + 4 + 7 * ddx:.1f},'
+                    f'{g0[1] - 7 * ddy:.1f} {g0[0] + 7 * ddx:.1f},{g0[1] - 7 * ddy:.1f}"/>')
+
+        cells = []
+        for idx, ((date, count), level) in enumerate(zip(days, levels, strict=True)):
+            day = dt.date.fromisoformat(date)
+            week = (day - sunday).days // 7
+            depth = 6 - (day.weekday() + 1) % 7            # Sunday at the back, Saturday at the front
+            cells.append((depth, week, idx, count, level))
+        cells.sort(key=lambda c: (-c[0], c[1]))           # paint back rows first, left to right
+
+        beacon = ""
+        for depth, week, idx, count, level in cells:
+            x = ox + week * cw + depth * ddx
+            y = base - depth * ddy
+            color = SKY_WALLS[level]
+            top = SKY_LEVELS[level]
+            side = _mix(color, "#000000", 0.42)
+            if count <= 0:
+                body.append(f'<polygon fill="{SKY["tile"]}" points="{x:.1f},{y:.1f} {x + fw:.1f},{y:.1f} '
+                            f'{x + fw + fdx:.1f},{y - fdy:.1f} {x + fdx:.1f},{y - fdy:.1f}"/>')
+                continue
+            h = 3 + (max_h - 3) * math.sqrt(count / peak)
+            yt = y - h
+            delay = week * 26 + (6 - depth) * 9
+            body.append(
+                f'<g class="tw" style="animation-delay:{delay}ms">'
+                f'<rect fill="{color}" x="{x:.1f}" y="{yt:.1f}" width="{fw}" height="{h:.1f}"/>'
+                f'<polygon fill="{side}" points="{x + fw:.1f},{y:.1f} {x + fw:.1f},{yt:.1f} '
+                f'{x + fw + fdx:.1f},{yt - fdy:.1f} {x + fw + fdx:.1f},{y - fdy:.1f}"/>'
+                f'<polygon fill="{top}" points="{x:.1f},{yt:.1f} {x + fw:.1f},{yt:.1f} '
+                f'{x + fw + fdx:.1f},{yt - fdy:.1f} {x + fdx:.1f},{yt - fdy:.1f}"/></g>')
+            if idx == busiest:
+                bx, by = x + (fw + fdx) / 2, yt - fdy / 2 - 4
+                beacon = (f'<g class="bc" style="animation-delay:{delay + 850}ms,{delay + 1150}ms">'
+                          f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="6" fill="{SKY["beacon"]}" fill-opacity=".28"/>'
+                          f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="2.4" fill="{SKY["beacon"]}"/></g>')
+        body.append(beacon)
+
+        # month labels along the front edge
+        last_x, prev_month = -99.0, None
+        for week in range(n_weeks):
+            month = (sunday + dt.timedelta(days=7 * week)).month
+            if month != prev_month:
+                x = ox + week * cw
+                if x - last_x >= 30 and week > 0:
+                    label = calendar.month_abbr[month]
+                    body.append(f'<text class="m" x="{x:.1f}" y="{base + 22}">{label}</text>')
+                    last_x = x
+                prev_month = month
+
+        when = dt.date.fromisoformat(days[busiest][0]) if busiest >= 0 else None
+        subtitle = f"{total:,} contributions in the past year"
+        if when:
+            subtitle += f", busiest on {when.day} {calendar.month_name[when.month]} ({peak})"
+    else:
+        subtitle = "No contributions in the past year yet."
+
+    # legend: less -> more
+    lx = W - 24 - (5 * 13 - 3) - text_width("More", 11) - 6
+    legend = [f'<text class="m" x="{lx - 6:.1f}" y="52" text-anchor="end">Less</text>']
+    for i, color in enumerate(SKY_LEVELS):
+        legend.append(f'<rect x="{lx + i * 13:.1f}" y="43" width="10" height="10" rx="2" fill="{color}"/>')
+    legend.append(f'<text class="m" x="{lx + 5 * 13 + 3:.1f}" y="52">More</text>')
+
+    plane = (f'<g class="pl"><path fill="{SKY["ink"]}" transform="scale(1.15)" d="{PLANE}"/>'
+             f'<circle cx="2.6" cy="11.5" r="1.3" fill="{SKY["beacon"]}"/></g>')
+    desc = subtitle + ". Each day of the past year is a building; taller and brighter means more contributions."
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
+        f'aria-labelledby="title desc"><title id="title">{esc(title)}</title><desc id="desc">{esc(desc)}</desc>'
+        f'<style>{"".join(css_rules)}</style>'
+        f'<rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="14" fill="{SKY["bg"]}" stroke="{SKY["edge"]}"/>'
+        f'<text class="t" x="24" y="36">{esc(title)}</text><text class="s" x="24" y="56">{esc(subtitle)}</text>'
+        f'{"".join(legend)}{plane}{"".join(body)}</svg>\n'
+    )
+
+
+# ---------------------------------------------------------------------------
 # Demo data (for previews)
 # ---------------------------------------------------------------------------
 
@@ -1687,6 +1836,15 @@ def demo_stats(cfg: dict) -> Stats:
     for i, key in enumerate(months):
         s = shape[i % len(shape)]
         stats.months[key] = Totals(int(24_000 * s), int(10_500 * s * (0.6 + (i % 3) * 0.2)))
+    rng = random.Random("demo-calendar")
+    today = now.date()
+    for back in range(364, -1, -1):
+        day = today - dt.timedelta(days=back)
+        weekend = day.weekday() >= 5
+        busy = rng.random() < (0.35 if weekend else 0.86) or back < 17
+        count = 0 if not busy else max(1, int(rng.expovariate(1 / (2.2 if weekend else 4.6))))
+        stats.calendar.append((day.isoformat(), count))
+    stats.contributions = sum(c for _, c in stats.calendar)
     return stats
 
 
@@ -1711,6 +1869,7 @@ def write_cards(stats: Stats, cfg: dict, out_dir: Path, languages: Languages) ->
         stats.name = cfg["profile"]["name"]
     renderers = {
         "banner": lambda h: render_banner(stats, cfg),
+        "skyline": lambda h: render_skyline(stats, cfg),
         "overview": lambda h: render_overview(stats, cfg, h),
         "languages": lambda h: render_languages(stats, cfg, languages, h),
         "repositories": lambda h: render_repositories(stats, cfg, h),

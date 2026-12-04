@@ -103,6 +103,10 @@ match_heights = [["overview", "languages"], ["repositories", "activity"]]
 [cards.banner]
 enabled = true
 
+[cards.skyline]
+enabled = true
+title = ""        # default: "Contribution skyline" (your past year as a 3D city; a plane flies over it)
+
 [cards.overview]
 enabled = true
 title = ""        # default: "<your name>'s GitHub stats"

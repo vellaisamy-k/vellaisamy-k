@@ -1,6 +1,6 @@
 # Setting up your profile
 
-A GitHub Action in your profile repository reads your commit history once a day and redraws the departures-board banner and four stats cards in `cards/`. Your profile README shows them. No outside service is involved, so nothing breaks when a third-party site goes down.
+A GitHub Action in your profile repository reads your commit history once a day and redraws the departures-board banner, a 3D contribution skyline and four stats cards in `cards/`. Your profile README shows them. No outside service is involved, so nothing breaks when a third-party site goes down.
 
 ## 1. Add the files to your profile repository
 
@@ -33,6 +33,8 @@ Everything lives in `cards.toml`:
 - `[general]`: time range, lines changed vs. added, how private repositories appear, and which repositories, languages and paths to leave out.
 - `[theme]`: `departures` (the default airport-signage look, which follows the viewer's light/dark setting) or one of the other themes, plus the font.
 - `[cards.*]`: turn cards on or off, and change their titles, item counts and layout.
+
+The banner, the skyline and its plane are animated. Viewers who turn on "reduce motion" in their system settings see still versions.
 
 Push a change and the workflow redraws everything. To try a look locally with sample data (needs Python 3.11+):
 
