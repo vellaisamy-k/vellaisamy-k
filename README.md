@@ -1,10 +1,10 @@
-<!-- Edit the intro to suit you. The cards below are redrawn every day by .github/workflows/profile-cards.yml -->
-
-<h1 align="center">Hi there 👋</h1>
+<!-- The board and cards are drawn by .github/workflows/profile-cards.yml. Change them in cards.toml. -->
 
 <p align="center">
-  Senior software engineer · .NET · Java · React · Angular · Next.js · Azure
+  <img src="cards/banner.svg" width="100%" alt="Departures board. Vellaisamy, senior software engineer. Backend: .NET, C#, Java, Node.js. Frontend: React, Angular, Next.js. Cloud: Azure, Bicep, containers. Now exploring: Semantic Kernel and Ollama.">
 </p>
+
+I'm a senior software engineer who builds and runs products end to end: .NET and Java services, React and Angular front ends, and the Azure infrastructure underneath. Recent work includes booking platforms and self-service airport kiosks, and I mentor engineers who are new to the team. Lately I'm exploring AI with Semantic Kernel and local models.
 
 <p align="center">
   <img src="cards/overview.svg" alt="GitHub stats: stars, commits, pull requests and lines of code" width="49%">
@@ -13,8 +13,4 @@
 <p align="center">
   <img src="cards/repositories.svg" alt="Top repositories by lines of code" width="49%">
   <img src="cards/activity.svg" alt="Lines of code per month" width="49%">
-</p>
-
-<p align="center">
-  <sub>Cards are drawn daily from my commit history by a GitHub Action in this repository.</sub>
 </p>

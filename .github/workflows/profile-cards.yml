@@ -7,7 +7,7 @@ on:
   push:
     paths:
       - cards.toml
-      - scripts/profile_cards.py
+      - scripts/**
       - .github/workflows/profile-cards.yml
 
 permissions:
@@ -27,7 +27,9 @@ jobs:
 
       - name: Draw the cards
         env:
+          # Optional personal token: adds private repositories. Without it, public data is used.
           CARDS_TOKEN: ${{ secrets.CARDS_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/profile_cards.py --config cards.toml --out cards
 
       - name: Commit the cards if they changed

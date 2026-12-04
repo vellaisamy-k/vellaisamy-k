@@ -1,6 +1,34 @@
 # Profile cards settings.
 # Edit this file and push. The "Profile cards" workflow redraws the cards in cards/.
 
+[profile]
+# The split-flap departures board at the top of your profile.
+name = "Vellaisamy"
+role = "Senior software engineer"
+
+# Each row is a "flight": up to 6 characters of flight code, 26 of destination and 9 of remarks.
+# Remarks colours: BOARDING is green, NEW ROUTE is yellow, ON TIME is white.
+# Add color = "green", "yellow", "red", "white" or "grey" to a row to choose your own.
+[[profile.board]]
+flight = "BE 101"
+destination = ".NET  C#  JAVA  NODE.JS"
+remarks = "ON TIME"
+
+[[profile.board]]
+flight = "FE 202"
+destination = "REACT  ANGULAR  NEXT.JS"
+remarks = "ON TIME"
+
+[[profile.board]]
+flight = "CL 303"
+destination = "AZURE  BICEP  CONTAINERS"
+remarks = "BOARDING"
+
+[[profile.board]]
+flight = "AI 404"
+destination = "SEMANTIC KERNEL  OLLAMA"
+remarks = "NEW ROUTE"
+
 [general]
 # Which commits count towards the lines-of-code numbers: "all", or a span such as "1y", "6m", "90d".
 time_range = "all"
@@ -54,8 +82,12 @@ extra_extensions = {}
 language_colors = {}
 
 [theme]
-# auto (follows the viewer's light/dark setting), transparent, light, dark, dimmed, tokyonight, dracula, nord
-name = "auto"
+# departures (airport-signage look; follows the viewer's light/dark setting), departures-light,
+# departures-dark, auto (GitHub look; follows light/dark), transparent, light, dark, dimmed,
+# tokyonight, dracula, nord
+name = "departures"
+# "barlow" embeds the signage typeface in the cards; "system" uses the viewer's own fonts.
+font = "barlow"
 hide_border = false
 border_radius = 10
 
@@ -67,6 +99,9 @@ border_radius = 10
 # Cards that sit side by side in README.md get the same height so their edges line up.
 # Change this if you rearrange the README; use [] to turn it off.
 match_heights = [["overview", "languages"], ["repositories", "activity"]]
+
+[cards.banner]
+enabled = true
 
 [cards.overview]
 enabled = true

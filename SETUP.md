@@ -1,67 +1,44 @@
-# Setting up your profile cards
+# Setting up your profile
 
-A GitHub Action in your profile repository reads your commit history once a day and redraws four SVG cards in `cards/`. Your profile README shows them. No outside service is involved, so nothing can break when a third-party site goes down.
+A GitHub Action in your profile repository reads your commit history once a day and redraws the departures-board banner and four stats cards in `cards/`. Your profile README shows them. No outside service is involved, so nothing breaks when a third-party site goes down.
 
-## 1. Create your profile repository
+## 1. Add the files to your profile repository
 
-Create a **public** repository named exactly like your username (for example `octocat/octocat`). GitHub shows its `README.md` on your profile page. If you already have one, add these files to it and merge your existing README text with the cards block.
-
-## 2. Create a token
-
-The workflow's built-in token can only see this one repository, so the cards need a token that acts as you.
-
-**Classic token (simplest: covers your repositories and your organisations' repositories)**
-
-1. Open <https://github.com/settings/tokens> and choose **Generate new token (classic)**.
-2. Note: `profile cards`. Expiration: up to a year, then set yourself a reminder to renew it.
-3. Scopes:
-   - `repo` and `read:user` to include private repositories
-   - only `read:user` for public work only (then also set `include_private = false` in `cards.toml`)
-4. If an organisation uses SAML single sign-on, click **Configure SSO** next to the new token and authorise it for that organisation.
-
-A fine-grained token also works for repositories under your own account. Set Repository access to **All repositories**, and set **Contents** and **Metadata** to Read-only. Organisation repositories need that organisation to allow and approve fine-grained tokens.
-
-## 3. Save the token as a secret
-
-In this repository, go to **Settings → Secrets and variables → Actions → New repository secret**:
-
-- Name: `CARDS_TOKEN`
-- Secret: the token
-
-## 4. Add these files
-
-Using git:
+Your profile repository is the public one named exactly like your username (for example `octocat/octocat`). Copy everything from this kit into it, including the hidden `.github` folder, then push:
 
 ```bash
-git clone https://github.com/<your-username>/<your-username>.git
-cd <your-username>
-# copy everything from this kit in, including the hidden .github folder
 git add .
-git commit -m "Add profile cards"
+git commit -m "Update profile"
 git push
 ```
 
-If you use the website's **Add file → Upload files** instead, note that the `.github` folder is hidden by default. In macOS Finder, Cmd+Shift+. shows it. You can also create `.github/workflows/profile-cards.yml` with **Add file → Create new file** and paste its contents in.
+The push starts the **Profile cards** workflow, which you can watch on the Actions tab. It takes a few minutes the first time. Then your profile shows the board and the cards, and they refresh every day.
 
-Pushing these files starts the first run automatically.
+No token is needed. By default the cards count your **public** repositories, using the workflow's built-in token.
 
-## 5. Check the first run
+## 2. Optional: include private repositories
 
-Open the **Actions** tab and watch **Profile cards**. If GitHub asks you to enable workflows, do that, then choose **Run workflow**. The first run takes a few minutes because it clones every repository you've committed to. When it finishes, `cards/` holds the four SVGs and your profile shows them.
+To count private work too (still shown only as "Private repos (N)", never by name), give the workflow a personal token:
 
-After that, it runs every day, and again whenever you push a change to `cards.toml`.
+1. Open <https://github.com/settings/tokens/new?scopes=repo,read:user&description=profile%20cards>. This prefills a classic token with the `repo` and `read:user` scopes. Pick an expiry and generate it.
+2. If an organisation uses SAML single sign-on, click **Configure SSO** next to the token and authorise it for that organisation.
+3. In your profile repository, go to **Settings → Secrets and variables → Actions → New repository secret**. Name it `CARDS_TOKEN` and paste the token.
+4. On the Actions tab, open **Profile cards** and choose **Run workflow**.
 
 ## Customising
 
-Everything lives in `cards.toml`: time range, lines changed vs. added, theme, how private repositories appear, what to exclude, and each card's title, item count and layout. Push a change and the cards redraw.
+Everything lives in `cards.toml`:
 
-To try a look locally with sample data (no token needed):
+- `[profile]`: the name on the board, the line beside it and the departures rows. Each row has a flight code (up to 6 characters), a destination (26) and remarks (9). BOARDING shows in green, NEW ROUTE in yellow and ON TIME in white, or set `color` on a row.
+- `[general]`: time range, lines changed vs. added, how private repositories appear, and which repositories, languages and paths to leave out.
+- `[theme]`: `departures` (the default airport-signage look, which follows the viewer's light/dark setting) or one of the other themes, plus the font.
+- `[cards.*]`: turn cards on or off, and change their titles, item counts and layout.
+
+Push a change and the workflow redraws everything. To try a look locally with sample data (needs Python 3.11+):
 
 ```bash
 python3 scripts/profile_cards.py --demo --theme dracula --out preview
 ```
-
-With your real data, set `CARDS_TOKEN` in your shell and drop `--demo`. Needs Python 3.11+ and git.
 
 ## How the numbers are counted
 
@@ -72,17 +49,21 @@ With your real data, set `CARDS_TOKEN` in your shell and drop `--demo`. Needs Py
 
 ## Privacy
 
-- The cards show totals, language names and the names of **public** repositories only. Private repositories appear as one "Private repos (N)" row unless you set `private_repos = "show"`.
+- The cards show totals, language names and the names of public repositories only. Private repositories appear as one "Private repos (N)" row, and only if you add `CARDS_TOKEN`.
 - The workflow logs are public on a public repository, so they never print private repository names.
-- Private repositories are cloned onto GitHub's runner for the duration of the job and deleted straight away. Nothing from them is stored in this repository or in any cache. If your employer or a client doesn't allow copying their code anywhere, even temporarily, set `include_private = false` or add those organisations to `exclude_repos` (for example `"client-org/*"`).
+- With `CARDS_TOKEN`, private repositories are cloned onto GitHub's runner for the duration of the job and deleted straight away. If your employer or a client doesn't allow that, leave the token out, or add those organisations to `exclude_repos` (for example `"client-org/*"`).
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| "No token found" | The `CARDS_TOKEN` secret is missing or misspelled. |
-| "GitHub rejected the token (HTTP 401)" | The token expired. Create a new one and update the secret. |
-| Organisation repositories missing | Authorise the token for SSO (step 2), check that the organisation allows classic tokens, and make sure your work email is on your GitHub account. |
+| Broken images on your profile | The workflow hasn't finished a successful run yet. Check the Actions tab. |
+| "GitHub rejected the token (HTTP 401)" | Your `CARDS_TOKEN` expired. Create a new one and update the secret, or delete the secret to go back to public data. |
+| Organisation repositories missing | They need `CARDS_TOKEN`, SSO authorisation for that organisation, and your work email on your GitHub account. |
 | A repository was "skipped" | The log line gives the reason. Large repositories can be allowed by raising `max_repo_size_mb`. |
 | The daily run stopped | GitHub pauses scheduled workflows in public repositories after 60 days without activity. Re-enable it on the Actions tab. |
-| Profile still shows old cards | GitHub caches images for a few minutes. Reload the page. |
+| The profile still shows old cards | GitHub caches images for a few minutes. Reload the page. |
+
+## Credits
+
+The cards embed a subset of Barlow Semi Condensed, © 2017 The Barlow Project Authors, under the SIL Open Font License 1.1 (see `scripts/fonts/OFL.txt`).

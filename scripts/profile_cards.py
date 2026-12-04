@@ -38,6 +38,7 @@ import html
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -87,15 +88,22 @@ DEFAULTS: dict = {
         "language_colors": {},
     },
     "theme": {
-        "name": "auto",
+        "name": "departures",
+        "font": "barlow",
         "hide_border": False,
         "border_radius": 10,
         "colors": {},
+    },
+    "profile": {
+        "name": "",      # split-flap name on the banner; defaults to your GitHub name or username
+        "role": "",      # shown beside the name
+        "board": [],     # departures rows: {flight, destination, remarks}
     },
     "layout": {
         "match_heights": [["overview", "languages"], ["repositories", "activity"]],
     },
     "cards": {
+        "banner": {"enabled": True},
         "overview": {"enabled": True, "title": "", "hide": []},
         "languages": {
             "enabled": True, "title": "", "count": 8, "layout": "compact",
@@ -106,10 +114,10 @@ DEFAULTS: dict = {
     },
 }
 
-FREEFORM_TABLES = {"colors", "extra_extensions", "language_colors"}
-CARD_NAMES = ["overview", "languages", "repositories", "activity"]
+FREEFORM_TABLES = {"colors", "extra_extensions", "language_colors"}   # tables taken as written
+CARD_NAMES = ["banner", "overview", "languages", "repositories", "activity"]
 OVERVIEW_ITEMS = ["stars", "commits", "prs", "issues", "repos", "contributions", "streak"]
-PALETTE_KEYS = ["bg", "border", "title", "text", "muted", "track", "added", "removed", "accent"]
+PALETTE_KEYS = ["bg", "border", "title", "text", "muted", "track", "added", "removed", "accent", "accent2"]
 HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
 
 
@@ -174,6 +182,7 @@ def _validate(cfg: dict) -> None:
              f'general.language_colors."{lang}" must be a hex colour such as "#3178c6".')
 
     need(t["name"] in THEMES, f"theme.name must be one of: {', '.join(THEMES)}.")
+    need(t["font"] in ("barlow", "system"), 'theme.font must be "barlow" or "system".')
     need(isinstance(t["hide_border"], bool), "theme.hide_border must be true or false.")
     need(isinstance(t["border_radius"], (int, float)) and 0 <= t["border_radius"] <= 30,
          "theme.border_radius must be between 0 and 30.")
@@ -185,6 +194,15 @@ def _validate(cfg: dict) -> None:
     for name in ("overview", "languages", "repositories", "activity"):
         need(isinstance(c[name]["enabled"], bool), f"cards.{name}.enabled must be true or false.")
         need(isinstance(c[name]["title"], str), f"cards.{name}.title must be text.")
+    need(isinstance(c["banner"]["enabled"], bool), "cards.banner.enabled must be true or false.")
+    prof = cfg["profile"]
+    need(isinstance(prof["name"], str) and len(prof["name"]) <= 16, "profile.name must be text of 16 characters or fewer.")
+    need(isinstance(prof["role"], str), "profile.role must be text.")
+    need(isinstance(prof["board"], list) and len(prof["board"]) <= 6, "profile.board takes up to 6 rows.")
+    for row in prof["board"]:
+        need(isinstance(row, dict) and isinstance(row.get("destination"), str)
+             and all(isinstance(row.get(k, ""), str) for k in ("flight", "remarks", "color")),
+             'Each [[profile.board]] row needs destination = "..." (flight and remarks are optional text).')
     bad = [x for x in c["overview"]["hide"] if x not in OVERVIEW_ITEMS]
     need(not bad, f"cards.overview.hide accepts: {', '.join(OVERVIEW_ITEMS)}.")
     need(isinstance(c["languages"]["count"], int) and 1 <= c["languages"]["count"] <= 20,
@@ -434,9 +452,10 @@ fragment RepoFields on Repository {
 }
 """
 
-PROFILE_QUERY = """
-query {
-  viewer {
+# ROOT becomes `viewer` (personal token: you, including private work) or
+# `user(login: $login)` (the workflow's built-in token: public data only).
+PROFILE_BODY = """{
+  ROOT {
     id login name createdAt
     followers { totalCount }
     pullRequests { totalCount }
@@ -448,32 +467,27 @@ query {
       }
     }
   }
-}
-"""
+}"""
 
-OWNED_QUERY = REPO_FIELDS + """
-query($cursor: String) {
-  viewer {
-    repositories(first: 100, after: $cursor, ownerAffiliations: [OWNER],
+OWNED_BODY = """{
+  ROOT {
+    repositories(first: 100, after: $cursor, ownerAffiliations: [OWNER]PRIVACY,
                  orderBy: {field: PUSHED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes { ...RepoFields }
     }
   }
-}
-"""
+}"""
 
-CONTRIBUTED_QUERY = REPO_FIELDS + """
-query($from: DateTime!, $to: DateTime!) {
-  viewer {
+CONTRIBUTED_BODY = """{
+  ROOT {
     contributionsCollection(from: $from, to: $to) {
       commitContributionsByRepository(maxRepositories: 100) {
         repository { ...RepoFields }
       }
     }
   }
-}
-"""
+}"""
 
 HISTORY_QUERY = """
 query($owner: String!, $name: String!, $author: ID!, $since: GitTimestamp, $cursor: String) {
@@ -493,14 +507,39 @@ query($owner: String!, $name: String!, $author: ID!, $since: GitTimestamp, $curs
 """
 
 
+def build_query(body: str, variables: list[str], public: bool, fragments: str = "") -> str:
+    decls = list(variables) + (["$login: String!"] if public else [])
+    head = f"query({', '.join(decls)})" if decls else "query"
+    body = body.replace("ROOT", "user(login: $login)" if public else "viewer")
+    body = body.replace("PRIVACY", ", privacy: PUBLIC" if public else "")
+    return f"{fragments}{head} {body}"
+
+
 class GitHubError(RuntimeError):
     pass
 
 
 class GitHub:
-    def __init__(self, token: str, url: str) -> None:
+    """GraphQL client. With `login` set it reads that user's public data (built-in workflow token)."""
+
+    def __init__(self, token: str, url: str, login: str | None = None) -> None:
         self.token = token
         self.url = url
+        self.login = login
+
+    @property
+    def public(self) -> bool:
+        return self.login is not None
+
+    def root(self, body: str, variables: tuple[str, ...] = (), fragments: str = "", **values) -> dict:
+        """Run a query against `viewer` or `user(login:)` and return that object."""
+        if self.public:
+            values["login"] = self.login
+        data = self.query(build_query(body, list(variables), self.public, fragments), **values)
+        node = data.get("user" if self.public else "viewer")
+        if node is None:
+            raise GitHubError(f"GitHub user '{self.login}' was not found.")
+        return node
 
     def query(self, query: str, **variables) -> dict:
         body = json.dumps({"query": query, "variables": variables}).encode()
@@ -577,7 +616,7 @@ def discover_repos(gh: GitHub, created_at: dt.datetime, since: dt.datetime | Non
     owned: list[Repo] = []
     cursor = None
     while True:
-        conn = gh.query(OWNED_QUERY, cursor=cursor)["viewer"]["repositories"]
+        conn = gh.root(OWNED_BODY, ("$cursor: String",), REPO_FIELDS, cursor=cursor)["repositories"]
         for node in conn["nodes"]:
             repo = Repo.from_node(node, owned=True)
             owned.append(repo)
@@ -590,8 +629,9 @@ def discover_repos(gh: GitHub, created_at: dt.datetime, since: dt.datetime | Non
     for year in range(first_year, now.year + 1):
         start = dt.datetime(year, 1, 1, tzinfo=dt.timezone.utc)
         end = min(dt.datetime(year, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc), now)
-        data = gh.query(CONTRIBUTED_QUERY, **{"from": iso(start), "to": iso(end)})
-        for item in data["viewer"]["contributionsCollection"]["commitContributionsByRepository"]:
+        data = gh.root(CONTRIBUTED_BODY, ("$from: DateTime!", "$to: DateTime!"), REPO_FIELDS,
+                       **{"from": iso(start), "to": iso(end)})
+        for item in data["contributionsCollection"]["commitContributionsByRepository"]:
             repo = Repo.from_node(item["repository"])
             found.setdefault(repo.name_with_owner.lower(), repo)
     return owned, list(found.values())
@@ -631,10 +671,12 @@ def git_env(token: str | None, server_url: str) -> dict:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = "true"
     if token:
+        # Append to any git config already passed through the environment rather than replacing it.
         basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = f"http.{server_url.rstrip('/')}/.extraheader"
-        env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {basic}"
+        n = int(env.get("GIT_CONFIG_COUNT") or 0)
+        env[f"GIT_CONFIG_KEY_{n}"] = f"http.{server_url.rstrip('/')}/.extraheader"
+        env[f"GIT_CONFIG_VALUE_{n}"] = f"AUTHORIZATION: basic {basic}"
+        env["GIT_CONFIG_COUNT"] = str(n + 1)
     return env
 
 
@@ -762,7 +804,9 @@ def collect(cfg: dict, gh: GitHub, token: str, server_url: str) -> Stats:
                       if month_list else None)
     fetch_since = None if range_since is None else min(x for x in (range_since, activity_since) if x)
 
-    viewer = gh.query(PROFILE_QUERY)["viewer"]
+    if gh.public:
+        g = {**g, "include_private": False}    # the built-in token only sees public data anyway
+    viewer = gh.root(PROFILE_BODY)
     if viewer["login"].endswith("[bot]"):
         raise GitHubError("The token belongs to a bot, not to you. Add a personal access token "
                           "as the CARDS_TOKEN secret (see SETUP.md).")
@@ -800,7 +844,7 @@ def collect(cfg: dict, gh: GitHub, token: str, server_url: str) -> Stats:
     paths = PathFilter(g["exclude_paths"])
     skip_langs = {x.lower() for x in g["exclude_languages"]}
     max_lines = g["max_lines_per_file"]
-    env = git_env(token, server_url)
+    env = git_env(None if gh.public else token, server_url)   # public repos clone without credentials
     oversized_lines = 0
     show_names = g["private_repos"] == "show"
     private_seen = 0
@@ -883,21 +927,31 @@ def _redact(text: str, repo: Repo, show_names: bool) -> str:
 # ---------------------------------------------------------------------------
 
 THEMES: dict[str, dict] = {
+    # Airport-signage look: navy information panels, signage yellow. Switches with the viewer's light/dark setting.
+    "departures": {},
+    "departures-light": dict(bg="#ffffff", border="#d5dde8", title="#0b1f3a", text="#1b2a41", muted="#5b6b82",
+                             track="#edf1f6", added="#1e9e5a", removed="#d64545", accent="#0b1f3a",
+                             accent2="#ffc629"),
+    "departures-dark": dict(bg="#0b1f3a", border="#1d3a64", title="#ffffff", text="#e8eef7", muted="#93a6c4",
+                            track="#15305a", added="#2bd47e", removed="#ff6b6b", accent="#ffc629",
+                            accent2="#ffc629"),
     "light": dict(bg="#ffffff", border="#d1d9e0", title="#1f2328", text="#1f2328", muted="#59636e",
-                  track="#eff2f5", added="#1a7f37", removed="#cf222e", accent="#0969da"),
+                  track="#eff2f5", added="#1a7f37", removed="#cf222e", accent="#59636e", accent2="#0969da"),
     "dark": dict(bg="#0d1117", border="#3d444d", title="#f0f6fc", text="#e6edf3", muted="#9198a1",
-                 track="#212830", added="#3fb950", removed="#f85149", accent="#4493f8"),
+                 track="#212830", added="#3fb950", removed="#f85149", accent="#9198a1", accent2="#4493f8"),
     "dimmed": dict(bg="#22272e", border="#444c56", title="#cdd9e5", text="#adbac7", muted="#768390",
-                   track="#2d333b", added="#57ab5a", removed="#e5534b", accent="#539bf5"),
+                   track="#2d333b", added="#57ab5a", removed="#e5534b", accent="#768390", accent2="#539bf5"),
     "tokyonight": dict(bg="#1a1b27", border="#2a2e42", title="#70a5fd", text="#c0caf5", muted="#7f88b0",
-                       track="#24283b", added="#9ece6a", removed="#f7768e", accent="#bb9af7"),
+                       track="#24283b", added="#9ece6a", removed="#f7768e", accent="#bb9af7", accent2="#bb9af7"),
     "dracula": dict(bg="#282a36", border="#3a3c4e", title="#ff79c6", text="#f8f8f2", muted="#9aa5d6",
-                    track="#343746", added="#50fa7b", removed="#ff5555", accent="#bd93f9"),
+                    track="#343746", added="#50fa7b", removed="#ff5555", accent="#bd93f9", accent2="#bd93f9"),
     "nord": dict(bg="#2e3440", border="#3b4252", title="#88c0d0", text="#e5e9f0", muted="#a3adbf",
-                 track="#3b4252", added="#a3be8c", removed="#bf616a", accent="#81a1c1"),
-    "auto": {},         # light, switching to dark with the viewer's system setting
+                 track="#3b4252", added="#a3be8c", removed="#bf616a", accent="#81a1c1", accent2="#88c0d0"),
+    "auto": {},         # GitHub-style light, switching to dark with the viewer's system setting
     "transparent": {},  # like auto, without a background fill
 }
+AUTO_PAIRS = {"departures": ("departures-light", "departures-dark"), "auto": ("light", "dark"),
+              "transparent": ("light", "dark")}
 
 PAD = 24
 WIDTH = 440
@@ -934,34 +988,55 @@ def pct(part: float, whole: float) -> str:
     return f"{p:.1f}%" if p >= 0.1 else "<0.1%"
 
 
-_NARROW = set("iljt.,:;|!'`()[]{} fr-I1")
-_WIDE = set("mwMW@%&")
+# Advance widths (per 1000 em) of the embedded Barlow Semi Condensed subset.
+_W500_CHARS = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\xa0·×—’…−'
+_W500_ADV = [200,295,286,634,495,808,619,141,272,272,379,468,227,360,238,395,507,309,480,471,505,471,472,431,478,463,291,260,468,468,468,438,791,533,540,530,544,515,487,535,560,240,507,541,488,623,587,542,522,516,533,507,507,559,529,762,526,514,476,355,395,355,432,445,202,471,492,470,492,478,326,483,487,233,227,467,213,742,487,490,497,497,341,437,322,485,445,659,449,432,408,313,169,313,492,200,213,405,634,155,735,468]
+_W600_CHARS = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\xa0·×—’…−'
+_W600_ADV = [200,302,315,642,501,802,635,153,298,298,380,465,232,364,242,417,509,313,488,478,522,478,479,440,484,480,304,266,465,465,465,456,789,552,542,533,545,513,489,537,557,243,512,549,493,627,588,544,526,521,537,513,516,557,540,771,538,528,480,366,417,366,439,457,213,478,498,477,498,484,333,490,491,235,231,478,219,747,491,490,502,502,342,446,328,489,460,677,466,446,412,334,180,334,501,200,220,413,630,173,755,465]
+_ADVANCE = {
+    500: dict(zip(_W500_CHARS, _W500_ADV, strict=True)),
+    600: dict(zip(_W600_CHARS, _W600_ADV, strict=True)),
+}
 
 
-def text_width(text: str, size: float) -> float:
-    width = 0.0
-    for ch in text:
-        if ch in _NARROW:
-            width += 0.32
-        elif ch in _WIDE:
-            width += 0.86
-        elif ch.isupper() or ch.isdigit():
-            width += 0.64
-        else:
-            width += 0.55
-    return width * size
+def text_width(text: str, size: float, weight: int = 500) -> float:
+    table = _ADVANCE[600 if weight >= 600 else 500]
+    return sum(table.get(ch, 560) for ch in text) * size / 1000
 
 
-def fit(text: str, max_px: float, size: float) -> str:
-    if text_width(text, size) <= max_px:
+FONT_DIR = Path(__file__).resolve().parent / "fonts"
+FONT_FAMILY = "'Barlow Semi Condensed','Roboto Condensed','Arial Narrow','Segoe UI',Helvetica,Arial,sans-serif"
+SYSTEM_FAMILY = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
+_FONT_CSS: str | None = None
+
+
+def font_face_css() -> str:
+    """@font-face rules with the font subsets inlined (an SVG shown as an image can't fetch files)."""
+    global _FONT_CSS
+    if _FONT_CSS is None:
+        rules = []
+        for weight in (500, 600):
+            path = FONT_DIR / f"barlow-semi-condensed-{weight}.woff2"
+            if path.exists():
+                data = base64.b64encode(path.read_bytes()).decode()
+                rules.append(f"@font-face{{font-family:'Barlow Semi Condensed';font-weight:{weight};"
+                             f"src:url(data:font/woff2;base64,{data}) format('woff2')}}")
+        note = ("/* Barlow Semi Condensed (c) 2017 The Barlow Project Authors, SIL Open Font License 1.1 */"
+                if rules else "")
+        _FONT_CSS = note + "".join(rules)
+    return _FONT_CSS
+
+
+def fit(text: str, max_px: float, size: float, weight: int = 500) -> str:
+    if text_width(text, size, weight) <= max_px:
         return text
-    while text and text_width(text + "…", size) > max_px:
+    while text and text_width(text + "…", size, weight) > max_px:
         text = text[:-1]
     return text.rstrip() + "…"
 
 
 def possessive(name: str) -> str:
-    return f"{name}'" if name.endswith(("s", "S")) else f"{name}'s"
+    return f"{name}\u2019" if name.endswith(("s", "S")) else f"{name}\u2019s"
 
 
 def _hex_to_rgb(color: str) -> tuple[float, float, float]:
@@ -1007,9 +1082,10 @@ class Painter:
         self.cfg = theme_cfg
         name = theme_cfg["name"]
         overrides = theme_cfg["colors"]
-        if name in ("auto", "transparent"):
-            self.base = {**THEMES["light"], **overrides}
-            self.dark = {**THEMES["dark"], **overrides}
+        if name in AUTO_PAIRS:
+            light, dark = AUTO_PAIRS[name]
+            self.base = {**THEMES[light], **overrides}
+            self.dark = {**THEMES[dark], **overrides}
         else:
             self.base = {**THEMES[name], **overrides}
             self.dark = None
@@ -1040,25 +1116,27 @@ class Painter:
 
     def css(self) -> str:
         border = "none" if self.cfg["hide_border"] else "var(--border)"
+        embedded = self.cfg.get("font", "barlow") == "barlow"
+        family = FONT_FAMILY if embedded else SYSTEM_FAMILY
         rules = [
-            f"svg{{{self._vars(self.base)};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',"
-            "Helvetica,Arial,sans-serif}",
+            font_face_css() if embedded else "",
+            f"svg{{{self._vars(self.base)};font-family:{family};font-weight:500}}",
             f".card{{fill:var(--bg);stroke:{border};stroke-width:1}}",
-            ".title{font-size:16px;font-weight:600;fill:var(--title)}",
-            ".sub{font-size:12px;fill:var(--muted)}",
-            ".label{font-size:13px;fill:var(--text)}",
-            ".value{font-size:13px;font-weight:600;fill:var(--text);font-variant-numeric:tabular-nums}",
-            ".small{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}",
-            ".big{font-size:34px;font-weight:700;fill:var(--title);letter-spacing:-.5px;"
+            ".title{font-size:18px;font-weight:600;fill:var(--title)}",
+            ".sub{font-size:13px;fill:var(--muted)}",
+            ".label{font-size:14px;fill:var(--text)}",
+            ".value{font-size:14px;font-weight:600;fill:var(--text);font-variant-numeric:tabular-nums}",
+            ".small{font-size:12px;fill:var(--muted);font-variant-numeric:tabular-nums}",
+            ".big{font-size:46px;font-weight:600;fill:var(--title);letter-spacing:-.5px;"
             "font-variant-numeric:tabular-nums}",
             ".muted{fill:var(--muted)}",
             ".track{fill:var(--track)}",
             ".rule{stroke:var(--track);stroke-width:1}",
             ".add{fill:var(--added)}",
             ".del{fill:var(--removed)}",
-            ".accent{fill:var(--accent)}",
-            ".icon{fill:none;stroke:var(--muted);stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}",
-            ".icon .dot{fill:var(--muted);stroke:none}",
+            ".mark{fill:var(--accent2)}",
+            ".icon{fill:none;stroke:var(--accent);stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}",
+            ".icon .dot{fill:var(--accent);stroke:none}",
             self._swatch_css(self.base),
         ]
         if self.dark:
@@ -1168,18 +1246,19 @@ def render_overview(stats: Stats, cfg: dict, min_height: int = 0) -> str:
     first_row = 86
     right_top, right_bottom = first_row - 12, first_row + 24 * (len(rows) - 1) + 4
     # left: lines of code, centred against the counters (but never higher than the header allows)
-    left_top, left_bottom = 78, 192
+    left_top, left_bottom = 76, 196
     dy = max(0, ((right_top + right_bottom) - (left_top + left_bottom)) / 2)
     total = stats.total.value(metric)
     body.append(f'<g transform="translate(0 {dy:.1f})">')
-    body.append(f'<text class="big" x="{PAD}" y="104">{esc(fmt(total))}</text>')
-    body.append(f'<text class="sub" x="{PAD}" y="126">{esc(metric_words(metric))} · '
+    body.append(f'<text class="big" x="{PAD - 1}" y="106">{esc(fmt(total))}</text>')
+    body.append(f'<rect class="mark" x="{PAD}" y="114" width="36" height="4" rx="2"/>')
+    body.append(f'<text class="sub" x="{PAD}" y="138">{esc(metric_words(metric).capitalize())}, '
                 f'{esc(range_label(g["time_range"]))}</text>')
-    body.append(split_bar(painter, PAD, 140, 164, 8, stats.total.added, stats.total.removed, "changed",
+    body.append(split_bar(painter, PAD, 150, 164, 8, stats.total.added, stats.total.removed, "changed",
                           1.0 if (stats.total.added + stats.total.removed) else 0))
-    body.append(f'<text class="small" x="{PAD}" y="170"><tspan class="add">+{esc(fmt(stats.total.added))}</tspan>'
+    body.append(f'<text class="small" x="{PAD}" y="178"><tspan class="add">+{esc(fmt(stats.total.added))}</tspan>'
                 f' added</text>')
-    body.append(f'<text class="small" x="{PAD}" y="188"><tspan class="del">−{esc(fmt(stats.total.removed))}'
+    body.append(f'<text class="small" x="{PAD}" y="195"><tspan class="del">−{esc(fmt(stats.total.removed))}'
                 f'</tspan> removed</text>')
     body.append("</g>")
 
@@ -1204,7 +1283,7 @@ def render_languages(stats: Stats, cfg: dict, languages: Languages, min_height: 
     painter = Painter(cfg["theme"])
     metric = g["loc_metric"]
     title = card["title"] or "Most used languages"
-    subtitle = f"By {metric_words(metric)} · {range_label(g['time_range'])}"
+    subtitle = f"By {metric_words(metric)}, {range_label(g['time_range'])}"
     ranked = sorted(((lang, t.value(metric)) for lang, t in stats.languages.items()),
                     key=lambda item: (-item[1], item[0]))
     ranked = [item for item in ranked if item[1] > 0]
@@ -1246,9 +1325,9 @@ def render_languages(stats: Stats, cfg: dict, languages: Languages, min_height: 
             right = cx + col_w
             value_text = fmt(value)
             pct_text = pct(value, grand) if card["show_percent"] else ""
-            reserve = text_width(value_text, 13) + (text_width(pct_text, 11) + 6 if pct_text else 0) + 10
+            reserve = text_width(value_text, 14, 600) + (text_width(pct_text, 12) + 6 if pct_text else 0) + 10
             body.append(f'<circle class="{cls}" cx="{cx + 5}" cy="{cy - 4.5:.1f}" r="5"/>')
-            body.append(f'<text class="label" x="{cx + 16}" y="{cy:.1f}">{esc(fit(lang, col_w - 16 - reserve, 13))}</text>')
+            body.append(f'<text class="label" x="{cx + 16}" y="{cy:.1f}">{esc(fit(lang, col_w - 16 - reserve, 14))}</text>')
             parts = f'<tspan class="value">{esc(value_text)}</tspan>'
             if pct_text:
                 parts += f'<tspan class="small" dx="6">{esc(pct_text)}</tspan>'
@@ -1262,7 +1341,7 @@ def render_languages(stats: Stats, cfg: dict, languages: Languages, min_height: 
         y = 84
         for lang, value in top:
             cls = painter.swatch(languages.color(lang))
-            body.append(f'<text class="label" x="{PAD}" y="{y}">{esc(fit(lang, label_w, 13))}</text>')
+            body.append(f'<text class="label" x="{PAD}" y="{y}">{esc(fit(lang, label_w, 14))}</text>')
             body.append(f'<rect class="track" x="{bar_x}" y="{y - 9}" width="{bar_w}" height="8" rx="4"/>')
             body.append(f'<rect class="{cls}" x="{bar_x}" y="{y - 9}" '
                         f'width="{max(8, bar_w * value / top_value):.1f}" height="8" rx="4"/>')
@@ -1287,7 +1366,7 @@ def render_repositories(stats: Stats, cfg: dict, min_height: int = 0) -> str:
     painter = Painter(cfg["theme"])
     metric = g["loc_metric"]
     title = card["title"] or "Top repositories"
-    subtitle = f"By {metric_words(metric)} · {range_label(g['time_range'])}"
+    subtitle = f"By {metric_words(metric)}, {range_label(g['time_range'])}"
 
     @dataclass
     class Row:
@@ -1335,7 +1414,7 @@ def render_repositories(stats: Stats, cfg: dict, min_height: int = 0) -> str:
             body.append(icon("lock", PAD - 2, y - 12))
             x_text = PAD + 18
         body.append(f'<text class="label" x="{x_text}" y="{y}">'
-                    f'{esc(fit(row.label, name_w - (x_text - PAD), 13))}</text>')
+                    f'{esc(fit(row.label, name_w - (x_text - PAD), 14))}</text>')
         body.append(split_bar(painter, bar_x, y - 9, bar_w, 8, row.added, row.removed, metric,
                               row.value / top_value))
         body.append(f'<text class="value" x="{WIDTH - PAD}" y="{y}" text-anchor="end">'
@@ -1360,7 +1439,7 @@ def render_activity(stats: Stats, cfg: dict, min_height: int = 0) -> str:
     months = [stats.months.get(k, Totals()) for k in keys]
     n = len(keys)
     title = card["title"] or "Coding activity"
-    subtitle = f"Lines of code per month · past {n} months"
+    subtitle = f"Lines of code per month, past {n} months"
     total_added = sum(m.added for m in months)
     total_removed = sum(m.removed for m in months)
 
@@ -1422,6 +1501,157 @@ def render_activity(stats: Stats, cfg: dict, min_height: int = 0) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Banner: a split-flap departures board
+# ---------------------------------------------------------------------------
+
+BOARD = dict(bg="#0b1f3a", edge="#1d3a64", tile="#132a4c", split="#06142b", ink="#f4f6fa",
+             muted="#8fa3c2", yellow="#ffc629", green="#2bd47e", red="#ff6b6b")
+REMARK_TONES = {"BOARDING": "g", "NOW BOARDING": "g", "GATE OPEN": "g", "ON TIME": "i", "NEW ROUTE": "y",
+                "FINAL CALL": "y", "DELAYED": "r", "CANCELLED": "r", "DEPARTED": "m", "LANDED": "m"}
+TONE_NAMES = {"green": "g", "yellow": "y", "red": "r", "white": "i", "grey": "m", "gray": "m"}
+FLAP_GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+PLANE = ("M2.2 6.2H3.6L5.2 9.1H8.2L5.8 2.6H7.6L11.6 9.1H16.2C17.6 9.1 18.6 9.5 18.6 10S17.6 10.9 16.2 10.9"
+         "H11.6L7.6 17.4H5.8L8.2 10.9H5.2L3.6 13.8H2.2L3.2 10Z")
+BANNER_W = 880
+
+
+def _wrap(text: str, max_px: float, size: float, lines: int = 2) -> list[str]:
+    words, out, line = text.split(), [], ""
+    for word in words:
+        trial = f"{line} {word}".strip()
+        if text_width(trial, size, 600) <= max_px or not line:
+            line = trial
+        else:
+            out.append(line)
+            line = word
+    out.append(line)
+    if len(out) > lines:
+        out = out[: lines - 1] + [fit(" ".join(out[lines - 1:]), max_px, size, 600)]
+    return out
+
+
+def render_banner(stats: Stats, cfg: dict) -> str:
+    prof = cfg["profile"]
+    name = (prof["name"] or stats.display_name).upper()
+    role = prof["role"].strip()
+    rows = prof["board"]
+    rng = random.Random(f"flaps:{name}")
+    W, x0 = BANNER_W, 24
+    texts: list[str] = []     # flap characters (drawn after the tiles)
+    tiles: list[str] = []
+
+    def flap(ch: str, cx: float, baseline: float, size_cls: str, start_ms: int, cycles: int, tone: str = "") -> None:
+        if ch == " ":
+            return
+        for k in range(cycles):
+            glyph = esc(rng.choice(FLAP_GLYPHS))
+            texts.append(f'<text class="ch {size_cls} c" x="{cx:.1f}" y="{baseline:.1f}" '
+                         f'style="animation-delay:{start_ms + k * 75}ms">{glyph}</text>')
+        tone_cls = f" {tone}" if tone else ""
+        texts.append(f'<text class="ch {size_cls} f{tone_cls}" x="{cx:.1f}" y="{baseline:.1f}" '
+                     f'style="animation-delay:{start_ms + cycles * 75}ms">{esc(ch)}</text>')
+
+    # header band
+    handle = f"@{stats.login}" if stats.login else ""
+    header = (f'<path fill="{BOARD["yellow"]}" d="M14 0H{W - 14}A14 14 0 0 1 {W} 14V44H0V14A14 14 0 0 1 14 0Z"/>'
+              f'<path fill="{BOARD["bg"]}" transform="translate({x0} 12)" d="{PLANE}"/>'
+              f'<text class="hd" x="{x0 + 28}" y="29">Departures</text>'
+              f'<text class="hh" x="{W - x0}" y="28" text-anchor="end">{esc(handle)}</text>')
+
+    # name row: big tiles, sized to fit
+    n = max(len(name), 1)
+    pitch = min(58.0, (600 + 6) / n)
+    tw, th = pitch - 6, round((pitch - 6) * 1.36, 1)
+    big_font = round(th * 0.7, 1)
+    name_top = 64
+    for i, ch in enumerate(name):
+        x = x0 + i * pitch
+        tiles.append(f'<use href="#tb" x="{x:.1f}" y="{name_top}" width="{tw:.1f}" height="{th}"/>')
+        flap(ch, x + tw / 2, name_top + th * 0.73, "bg", 150 + i * 70, 4)
+    names_end = x0 + n * pitch - 6
+
+    # role beside the name
+    role_svg = ""
+    if role:
+        rx = names_end + 26
+        avail = W - x0 - rx
+        size = 24.0
+        lines = _wrap(role, avail, size)
+        while size > 16 and any(text_width(line, size, 600) > avail for line in lines):
+            size -= 1
+            lines = _wrap(role, avail, size)
+        mid = name_top + th / 2
+        first = mid + size * 0.35 - (len(lines) - 1) * size * 0.62
+        role_svg = "".join(f'<text class="role" x="{rx:.1f}" y="{first + j * size * 1.24:.1f}" '
+                           f'style="font-size:{size:g}px">{esc(line)}</text>' for j, line in enumerate(lines))
+
+    # departures rows: small tiles in three columns
+    cols = [("Flight", "flight", 6), ("Destination", "destination", 26), ("Remarks", "remarks", 9)]
+    sw, sh, sp, gap = 16, 24, 19, 18
+    col_x, x = [], x0
+    for _, _, width in cols:
+        col_x.append(x)
+        x += width * sp - 3 + gap
+    heads = ""
+    height = name_top + th + 28
+    row_start = 150 + n * 70 + 4 * 75 + 250
+    if rows:
+        head_y = name_top + th + 32
+        heads = "".join(f'<text class="colh" x="{cx}" y="{head_y}">{label}</text>'
+                        for (label, _, _), cx in zip(cols, col_x, strict=True))
+        top = head_y + 12
+        for r, row in enumerate(rows):
+            y = top + r * 32
+            remarks = row.get("remarks", "").upper()
+            tone = TONE_NAMES.get(row.get("color", "").lower()) or REMARK_TONES.get(remarks, "i")
+            col_index = 0
+            for (_, key, width), cx in zip(cols, col_x, strict=True):
+                value = row.get(key, "").upper()[:width].ljust(width)
+                for k, ch in enumerate(value):
+                    tx = cx + k * sp
+                    tiles.append(f'<use href="#ts" x="{tx}" y="{y}" width="{sw}" height="{sh}"/>')
+                    flap(ch, tx + sw / 2, y + sh * 0.74, "sm", row_start + r * 110 + col_index * 16, 2,
+                         tone if key == "remarks" else "")
+                    col_index += 1
+        height = top + len(rows) * 32 + 16
+
+    css = (font_face_css()
+           + f"svg{{font-family:{FONT_FAMILY};font-weight:600}}"
+           + f".hd{{font-size:20px;fill:{BOARD['bg']}}}.hh{{font-size:15px;font-weight:500;fill:{BOARD['bg']}}}"
+           + f".colh{{font-size:13px;font-weight:500;fill:{BOARD['muted']}}}"
+           + f".role{{fill:{BOARD['yellow']}}}"
+           + f".ch{{fill:{BOARD['ink']};text-anchor:middle}}.bg{{font-size:{big_font}px}}.sm{{font-size:17px}}"
+           + f".g{{fill:{BOARD['green']}}}.y{{fill:{BOARD['yellow']}}}.r{{fill:{BOARD['red']}}}"
+           + f".m{{fill:{BOARD['muted']}}}.i{{fill:{BOARD['ink']}}}"
+           + ".f{transform-box:fill-box;transform-origin:center;animation:flip .24s cubic-bezier(.3,1.5,.5,1) both}"
+           # Cycling glyphs are hidden except while their own animation runs. No fill-mode on purpose:
+           # relying on the final keyframe breaks when the browser ends at progress 0.9999999.
+           + ".c{visibility:hidden;animation:cyc 75ms linear}"
+           + "@keyframes flip{from{transform:scaleY(.1);opacity:0}to{transform:none;opacity:1}}"
+           + "@keyframes cyc{from,to{visibility:visible}}"
+           + "@media (prefers-reduced-motion:reduce){.f,.c{animation:none}}")
+
+    def tile_symbol(sid: str, w: float, h: float, r: float) -> str:
+        return (f'<symbol id="{sid}" viewBox="0 0 {w:g} {h:g}"><rect width="{w:g}" height="{h:g}" rx="{r}" '
+                f'fill="{BOARD["tile"]}"/><rect width="{w:g}" height="{h / 2:g}" rx="{r}" fill="#ffffff" '
+                f'fill-opacity=".045"/><rect y="{h / 2 - 1:g}" width="{w:g}" height="2" fill="{BOARD["split"]}"/></symbol>')
+
+    title = f"Departures board: {name.title()}" + (f", {role}" if role else "")
+    desc = "; ".join(" ".join(" ".join(row.get(key, "").upper()[:width].split())
+                              for _, key, width in cols if row.get(key, "").strip())
+                     for row in rows)     # what the board shows, for screen readers
+    height = int(math.ceil(height))
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{height}" viewBox="0 0 {W} {height}" '
+        f'role="img" aria-labelledby="title desc"><title id="title">{esc(title)}</title>'
+        f'<desc id="desc">{esc(desc or title)}</desc><style>{css}</style>'
+        f'<defs>{tile_symbol("tb", tw, th, 4)}{tile_symbol("ts", sw, sh, 2.5)}</defs>'
+        f'<rect x="0.5" y="0.5" width="{W - 1}" height="{height - 1}" rx="14" fill="{BOARD["bg"]}" '
+        f'stroke="{BOARD["edge"]}"/>{header}{"".join(tiles)}{role_svg}{heads}{"".join(texts)}</svg>\n'
+    )
+
+
+# ---------------------------------------------------------------------------
 # Demo data (for previews)
 # ---------------------------------------------------------------------------
 
@@ -1477,7 +1707,10 @@ def warn(message: str) -> None:
 
 def write_cards(stats: Stats, cfg: dict, out_dir: Path, languages: Languages) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if cfg["profile"]["name"]:
+        stats.name = cfg["profile"]["name"]
     renderers = {
+        "banner": lambda h: render_banner(stats, cfg),
         "overview": lambda h: render_overview(stats, cfg, h),
         "languages": lambda h: render_languages(stats, cfg, languages, h),
         "repositories": lambda h: render_repositories(stats, cfg, h),
@@ -1547,14 +1780,21 @@ def main(argv: list[str] | None = None) -> int:
         stats = demo_stats(cfg)
     else:
         token = os.environ.get("CARDS_TOKEN") or os.environ.get("GH_TOKEN")
+        login = None
         if not token:
-            print("No token found. Add a personal access token as the repository secret CARDS_TOKEN "
-                  "(see SETUP.md), or set CARDS_TOKEN when running locally.", file=sys.stderr)
-            return 1
+            # No personal token: use the workflow's built-in token and the repository owner's public data.
+            token = os.environ.get("GITHUB_TOKEN")
+            login = os.environ.get("CARDS_USER") or os.environ.get("GITHUB_REPOSITORY_OWNER")
+            if not token or not login:
+                print("No token found. In GitHub Actions the workflow passes its built-in token automatically; "
+                      "when running locally, set CARDS_TOKEN (see SETUP.md).", file=sys.stderr)
+                return 1
+            log(f"No CARDS_TOKEN secret, so the cards use @{login}'s public repositories only. "
+                "Add CARDS_TOKEN (see SETUP.md) to include private ones.")
         server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
         graphql_url = os.environ.get("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql")
         try:
-            stats = collect(cfg, GitHub(token, graphql_url), token, server_url)
+            stats = collect(cfg, GitHub(token, graphql_url, login), token, server_url)
         except GitHubError as err:
             print(f"GitHub error: {err}", file=sys.stderr)
             return 1
