@@ -112,11 +112,13 @@ DEFAULTS: dict = {
         "repositories": {"enabled": True, "title": "", "count": 6},
         "activity": {"enabled": True, "title": "", "months": 12},
         "skyline": {"enabled": True, "title": ""},
+        "flow": {"enabled": True, "title": ""},
+        "deploy": {"enabled": True, "title": ""},
     },
 }
 
 FREEFORM_TABLES = {"colors", "extra_extensions", "language_colors"}   # tables taken as written
-CARD_NAMES = ["banner", "skyline", "overview", "languages", "repositories", "activity"]
+CARD_NAMES = ["banner", "flow", "deploy", "skyline", "overview", "languages", "repositories", "activity"]
 OVERVIEW_ITEMS = ["stars", "commits", "prs", "issues", "repos", "contributions", "streak"]
 PALETTE_KEYS = ["bg", "border", "title", "text", "muted", "track", "added", "removed", "accent", "accent2"]
 HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
@@ -198,6 +200,9 @@ def _validate(cfg: dict) -> None:
     need(isinstance(c["banner"]["enabled"], bool), "cards.banner.enabled must be true or false.")
     need(isinstance(c["skyline"]["enabled"], bool), "cards.skyline.enabled must be true or false.")
     need(isinstance(c["skyline"]["title"], str), "cards.skyline.title must be text.")
+    for name in ("flow", "deploy"):
+        need(isinstance(c[name]["enabled"], bool), f"cards.{name}.enabled must be true or false.")
+        need(isinstance(c[name]["title"], str), f"cards.{name}.title must be text.")
     prof = cfg["profile"]
     need(isinstance(prof["name"], str) and len(prof["name"]) <= 16, "profile.name must be text of 16 characters or fewer.")
     need(isinstance(prof["role"], str), "profile.role must be text.")
@@ -1801,6 +1806,233 @@ def render_skyline(stats: Stats, cfg: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Explainers: how the work fits together, as small animated scenes
+# ---------------------------------------------------------------------------
+
+MONO = "ui-monospace,'Cascadia Code','JetBrains Mono',Consolas,Menlo,monospace"
+
+
+def _pct(t: float, cycle: float) -> str:
+    return f"{min(100.0, max(0.0, t / cycle * 100)):.2f}%"
+
+
+def _window_keyframes(name: str, windows: list[tuple[float, float]], cycle: float, on: str, off: str) -> str:
+    """Keyframes that hold `on` during each (start, end) window of a repeating cycle and `off` otherwise,
+    easing in over 0.15 s and out over 0.2 s. Windows closer than that are merged, and all are kept
+    inside the cycle, so the keyframe offsets always increase."""
+    merged: list[list[float]] = []
+    for start, end in sorted(windows):
+        start, end = max(0.0, start), min(end, cycle - 0.2)
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1] + 0.35:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    frames, last = [], 0.0
+    for start, end in merged:
+        lead = max(start - 0.15, last)
+        if lead < start:
+            frames.append(f"{_pct(lead, cycle)}{{{off}}}")
+        frames.append(f"{_pct(start, cycle)},{_pct(end, cycle)}{{{on}}}")
+        last = end + 0.2
+        frames.append(f"{_pct(last, cycle)}{{{off}}}")
+    if not frames or not frames[0].startswith("0.00%"):
+        frames.insert(0, f"0%{{{off}}}")
+    if last < cycle:
+        frames.append(f"100%{{{off}}}")
+    return f"@keyframes {name}{{{''.join(frames)}}}"
+
+
+def _scene(title: str, subtitle: str, height: int, css: str, body: str, desc: str) -> str:
+    W = BANNER_W
+    base = (font_face_css() + f"svg{{font-family:{FONT_FAMILY};font-weight:500}}"
+            f".t{{font-size:18px;font-weight:600;fill:{BOARD['ink']}}}.s{{font-size:13px;fill:{BOARD['muted']}}}")
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{height}" viewBox="0 0 {W} {height}" '
+        f'role="img" aria-labelledby="title desc"><title id="title">{esc(title)}</title>'
+        f'<desc id="desc">{esc(desc)}</desc><style>{base}{css}</style>'
+        f'<rect x="0.5" y="0.5" width="{W - 1}" height="{height - 1}" rx="14" fill="{BOARD["bg"]}" '
+        f'stroke="{BOARD["edge"]}"/><text class="t" x="24" y="36">{esc(title)}</text>'
+        f'<text class="s" x="24" y="56">{esc(subtitle)}</text>{body}</svg>\n'
+    )
+
+
+# Nodes: key -> (label, detail, x, y); every node is 124 x 54.
+FLOW_NODES = {
+    "client": ("Client", "browser or app", 24, 86),
+    "door": ("Front Door", "WAF and routing", 196, 86),
+    "api": (".NET API", "App Service", 368, 86),
+    "db": ("PostgreSQL", "flexible server", 732, 86),
+    "bus": ("Service Bus", "queue", 368, 192),
+    "func": ("Functions", "background worker", 552, 192),
+}
+FLOW_STEPS = [   # (caption, when it is lit, which services light up with it)
+    ("Front Door checks the request at the edge and routes it.", [(0.5, 1.4)], ["door"]),
+    ("The API answers straight away, reading and writing PostgreSQL.", [(1.4, 3.6)], ["api", "db"]),
+    ("Slow work is handed to Service Bus, so the user never waits for it.", [(3.7, 5.0)], ["bus"]),
+    ("A Function picks it up and saves the result in the background.", [(5.1, 7.7)], ["func", "db"]),
+]
+FLOW_CYCLE = 9.0
+
+
+def render_flow(stats: Stats, cfg: dict) -> str:
+    title = cfg["cards"]["flow"]["title"] or "Following a request through Azure"
+    subtitle = "Fast answers stay on the API; slow work goes through a queue."
+    W, H, NW, NH = BANNER_W, 330, 124, 54
+    css = [
+        f".n rect{{fill:#0f2747;stroke:{BOARD['edge']};stroke-width:2}}"
+        f".n .l{{font-size:15px;font-weight:600;fill:{BOARD['ink']}}}.n .d{{font-size:12px;fill:{BOARD['muted']}}}",
+        ".w{fill:none;stroke:#2a4a7a;stroke-width:2}.ar{fill:#2a4a7a}",
+        f".pk{{fill:{BOARD['yellow']}}}.rp{{fill:{BOARD['green']}}}",
+        f".cap{{font-size:12.5px;fill:{BOARD['ink']}}}.num{{font-size:12.5px;font-weight:600;fill:{BOARD['yellow']}}}",
+    ]
+    body = ['<defs><marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" '
+            'orient="auto-start-reverse"><path class="ar" d="M0 0L8 4L0 8Z"/></marker></defs>']
+    mid = {k: (x + NW / 2, y + NH / 2) for k, (_, _, x, y) in FLOW_NODES.items()}
+    wires = {   # path, drawn with an arrowhead at the end
+        "in": f"M{24 + NW} 113H196", "edge": f"M{196 + NW} 113H368", "sql": f"M{368 + NW} 113H732",
+        "queue": f"M{mid['api'][0]} {86 + NH}V192", "work": f"M{368 + NW} 219H552",
+        "save": f"M{552 + NW} 219H{mid['db'][0]}V{86 + NH}",
+    }
+    body += [f'<path class="w" d="{d}" marker-end="url(#arr)"/>' for d in wires.values()]
+
+    def packet(path: str, start: float, end: float, cls: str = "pk") -> str:
+        a, b = start / FLOW_CYCLE, end / FLOW_CYCLE
+        times = f"0;{a:.4f};{b:.4f};1"
+        return (f'<circle class="{cls} mv" r="5.5" opacity="0"><animateMotion path="{path}" dur="{FLOW_CYCLE}s" '
+                f'repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="{times}"/>'
+                f'<animate attributeName="opacity" dur="{FLOW_CYCLE}s" repeatCount="indefinite" calcMode="discrete" '
+                f'values="0;1;0;0" keyTimes="0;{a:.4f};{b:.4f};1"/></circle>')
+
+    # Packets run from the middle of one service to the middle of the next and are drawn before the
+    # services, so they slide out from under one box and disappear under the next.
+    (cx, cy), (ax, ay), (dx, dy) = mid["client"], mid["api"], mid["db"]
+    (bx, by), (fx, fy) = mid["bus"], mid["func"]
+    body += [
+        packet(f"M{cx} {cy}H{ax}", 0.3, 1.6),                       # request: client -> Front Door -> API
+        packet(f"M{ax} {ay}H{dx}", 1.6, 2.6),                       # query
+        packet(f"M{dx} {dy}H{ax}", 2.6, 3.4, "rp"),                 # rows come back
+        packet(f"M{ax} {ay}H{cx}", 3.4, 4.4, "rp"),                 # the answer goes back to the client
+        packet(f"M{ax} {ay}V{by}", 3.6, 4.4),                       # message onto the queue
+        packet(f"M{bx} {by}H{fx}", 5.0, 5.9),                       # a Function takes it
+        packet(f"M{fx} {fy}H{dx}V{dy}", 6.1, 7.4),                  # and saves the result
+    ]
+
+    active: dict[str, list[tuple[float, float]]] = {k: [] for k in FLOW_NODES}
+    active["client"] = [(0.1, 0.5), (4.15, 4.7)]                   # the request leaves, the answer lands
+    for _, windows, nodes in FLOW_STEPS:
+        for node in nodes:
+            active[node] += windows
+    for key, (label, detail, x, y) in FLOW_NODES.items():
+        windows = sorted(active[key])
+        anim = ""
+        if windows:
+            css.append(_window_keyframes(f"k{key}", windows, FLOW_CYCLE,
+                                         f"stroke:{BOARD['yellow']};fill:#16335e", f"stroke:{BOARD['edge']};fill:#0f2747"))
+            anim = f' style="animation:k{key} {FLOW_CYCLE}s linear infinite"'
+        body.append(f'<g class="n"><rect x="{x}" y="{y}" width="{NW}" height="{NH}" rx="8"{anim}/>'
+                    f'<text class="l" x="{x + 14}" y="{y + 24}">{esc(label)}</text>'
+                    f'<text class="d" x="{x + 14}" y="{y + 42}">{esc(detail)}</text></g>')
+
+
+    # Steps along the bottom, lit in turn
+    col = (W - 48) / len(FLOW_STEPS)
+    for i, (text, windows, _) in enumerate(FLOW_STEPS):
+        x = 24 + i * col
+        css.append(_window_keyframes(f"c{i}", windows, FLOW_CYCLE, "opacity:1", "opacity:.42"))
+        lines = _wrap(text, col - 30, 12.5, lines=3)
+        spans = "".join(f'<tspan x="{x + 18:.1f}" dy="{0 if j == 0 else 16}">{esc(line)}</tspan>'
+                        for j, line in enumerate(lines))
+        body.append(f'<g class="step" style="animation:c{i} {FLOW_CYCLE}s linear infinite">'
+                    f'<text class="num" x="{x:.1f}" y="284">{i + 1}</text><text class="cap" y="284">{spans}</text></g>')
+    css.append("@media (prefers-reduced-motion:reduce){.mv{display:none}.n rect,.step{animation:none!important}}")
+    desc = " ".join(f"{i + 1}. {text}" for i, (text, _, _) in enumerate(FLOW_STEPS))
+    return _scene(title, subtitle, H, "".join(css), "".join(body), desc)
+
+
+DEPLOY_CODE = [   # (keyword, rest); bodies are elided
+    ("param", " env string = 'prod'"),
+    ("resource", " plan 'Microsoft.Web/serverfarms@2022-09-01' = {…}"),
+    ("resource", " api 'Microsoft.Web/sites@2022-09-01' = {…}"),
+    ("resource", " bus 'Microsoft.ServiceBus/namespaces@2021-11-01' = {…}"),
+    ("resource", " jobs 'Microsoft.Web/sites@2022-09-01' = {…} // Function App"),
+    ("resource", " db 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = {…}"),
+]
+DEPLOY_COMMAND = "az deployment group create -g rg-app-prod -f main.bicep"
+DEPLOY_RESOURCES = ["App Service plan", "App Service: .NET API", "Service Bus namespace", "Function App",
+                    "PostgreSQL flexible server"]
+DEPLOY_CYCLE = 11.0
+
+
+def render_deploy(stats: Stats, cfg: dict) -> str:
+    title = cfg["cards"]["deploy"]["title"] or "From Bicep to running services"
+    subtitle = "One template describes the environment; one command builds it, the same way every time."
+    W, H = BANNER_W, 314
+    code_x, top, code_w, panel_h = 24, 74, 500, 216
+    res_x = code_x + code_w + 24
+    res_w = W - res_x - 24
+    gone = DEPLOY_CYCLE - 0.6           # everything clears just before the loop starts again
+    css = [
+        f".pn{{fill:#0f2747;stroke:{BOARD['edge']};stroke-width:1.5}}.hd{{font-size:12px;fill:{BOARD['muted']}}}",
+        f".cd{{font-family:{MONO};font-size:10.5px;fill:{BOARD['ink']}}}.kw{{fill:{BOARD['yellow']}}}"
+        f".cm{{fill:{BOARD['muted']}}}.out{{fill:{BOARD['green']}}}",
+        f".rn{{font-size:14px;fill:{BOARD['ink']}}}.cr{{font-size:12px;font-weight:600;fill:{BOARD['yellow']}}}"
+        f".ok{{font-size:12px;font-weight:600;fill:{BOARD['green']}}}",
+    ]
+    motion = []                          # (class, start, end) -> one keyframe rule each
+
+    def shown(cls: str, start: float, end: float = gone) -> str:
+        motion.append((cls, start, end))
+        return f' style="animation:{cls} {DEPLOY_CYCLE}s linear infinite"'
+
+    body = []
+    for x, w, head in ((code_x, code_w, "main.bicep"), (res_x, res_w, "Resource group: rg-app-prod")):
+        body.append(f'<rect class="pn" x="{x}" y="{top}" width="{w}" height="{panel_h}" rx="10"/>'
+                    f'<text class="hd" x="{x + 14}" y="{top + 20}">{esc(head)}</text>'
+                    f'<line x1="{x}" y1="{top + 30}" x2="{x + w}" y2="{top + 30}" stroke="{BOARD["edge"]}"/>')
+    for i, (kw, rest) in enumerate(DEPLOY_CODE):
+        code, _, comment = rest.partition("//")
+        rest_svg = esc(code) + (f'<tspan class="cm">//{esc(comment)}</tspan>' if comment else "")
+        body.append(f'<text class="cd ln" x="{code_x + 14}" y="{top + 52 + i * 19}"{shown(f"l{i}", 0.3 + i * 0.3)}>'
+                    f'<tspan class="kw">{kw}</tspan>{rest_svg}</text>')
+
+    # The command types out (a clip that widens), then the CLI reports success once every resource is up.
+    cmd_x, cmd_y = code_x + 14, top + 52 + len(DEPLOY_CODE) * 19 + 14
+    typed_at, typed_for = 2.3, len(DEPLOY_COMMAND) * 0.028
+    width = (len(DEPLOY_COMMAND) + 2) * 10.5 * 0.62 + 20
+    a, b = typed_at / DEPLOY_CYCLE, (typed_at + typed_for) / DEPLOY_CYCLE
+    command = f'<text class="cd" x="{cmd_x}" y="{cmd_y}"><tspan class="kw">$ </tspan>{esc(DEPLOY_COMMAND)}</text>'
+    body.append(f'<clipPath id="typing"><rect x="{cmd_x - 2}" y="{cmd_y - 13}" height="18" width="0">'
+                f'<animate attributeName="width" dur="{DEPLOY_CYCLE}s" repeatCount="indefinite" '
+                f'values="0;0;{width:.0f};{width:.0f}" keyTimes="0;{a:.4f};{b:.4f};1"/></rect></clipPath>'
+                f'<g class="typed"{shown("cmd", typed_at)}><g clip-path="url(#typing)">{command}</g></g>'
+                f'<g class="static">{command}</g>')
+
+    first_up = typed_at + typed_for + 0.4
+    for i, name in enumerate(DEPLOY_RESOURCES):
+        y = top + 58 + i * 30
+        appear = first_up + i * 0.75
+        done = appear + 1.0
+        body.append(f'<text class="rn row" x="{res_x + 14}" y="{y}"{shown(f"r{i}", appear)}>{esc(name)}</text>'
+                    f'<text class="cr wait" x="{res_x + res_w - 14}" y="{y}" text-anchor="end"'
+                    f'{shown(f"w{i}", appear, done)}>Creating…</text>'
+                    f'<text class="ok done" x="{res_x + res_w - 14}" y="{y}" text-anchor="end"'
+                    f'{shown(f"d{i}", done)}>✓ Succeeded</text>')
+    finished = first_up + (len(DEPLOY_RESOURCES) - 1) * 0.75 + 1.25
+    body.append(f'<text class="cd out done" x="{cmd_x}" y="{cmd_y + 20}"{shown("fin", finished)}>'
+                f'"provisioningState": "Succeeded"</text>')
+
+    css += [_window_keyframes(cls, [(start, end)], DEPLOY_CYCLE, "opacity:1", "opacity:0") for cls, start, end in motion]
+    css.append(".static{display:none}")
+    css.append("@media (prefers-reduced-motion:reduce){.ln,.row,.done{animation:none!important}"
+               ".wait,.typed{display:none}.static{display:inline}}")
+    desc = ("A Bicep template declares an App Service plan, the .NET API, a Service Bus namespace, a Function App "
+            "and a PostgreSQL flexible server. az deployment group create builds them into the resource group, "
+            "each resource reports Succeeded, and the deployment finishes with provisioningState Succeeded.")
+    return _scene(title, subtitle, H, "".join(css), "".join(body), desc)
+
+# ---------------------------------------------------------------------------
 # Demo data (for previews)
 # ---------------------------------------------------------------------------
 
@@ -1870,6 +2102,8 @@ def write_cards(stats: Stats, cfg: dict, out_dir: Path, languages: Languages) ->
     renderers = {
         "banner": lambda h: render_banner(stats, cfg),
         "skyline": lambda h: render_skyline(stats, cfg),
+        "flow": lambda h: render_flow(stats, cfg),
+        "deploy": lambda h: render_deploy(stats, cfg),
         "overview": lambda h: render_overview(stats, cfg, h),
         "languages": lambda h: render_languages(stats, cfg, languages, h),
         "repositories": lambda h: render_repositories(stats, cfg, h),
@@ -1888,6 +2122,14 @@ def write_cards(stats: Stats, cfg: dict, out_dir: Path, languages: Languages) ->
     for name in enabled:
         path = out_dir / f"{name}.svg"
         path.write_text(renderers[name](target[name]), encoding="utf-8")
+        written.append(path)
+    if "skyline" in enabled:
+        # The same daily counts as the skyline, for other sites (e.g. a portfolio) to draw their own view.
+        # Only what the public contribution graph already shows: dates and counts, no repository names.
+        data = {"login": stats.login, "total": stats.contributions or sum(c for _, c in stats.calendar),
+                "days": [[date, count] for date, count in sorted(stats.calendar)]}
+        path = out_dir / "contributions.json"
+        path.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
         written.append(path)
     return written
 

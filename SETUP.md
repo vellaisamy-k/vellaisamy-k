@@ -34,7 +34,9 @@ Everything lives in `cards.toml`:
 - `[theme]`: `departures` (the default airport-signage look, which follows the viewer's light/dark setting) or one of the other themes, plus the font.
 - `[cards.*]`: turn cards on or off, and change their titles, item counts and layout.
 
-The banner, the skyline and its plane are animated. Viewers who turn on "reduce motion" in their system settings see still versions.
+The banner, the two Azure scenes, the skyline and its plane are animated. Viewers who turn on "reduce motion" in their system settings see still versions.
+
+The two scenes (`cards/flow.svg` and `cards/deploy.svg`) tell a fixed story rather than reading your GitHub data: a request passing through Front Door, a .NET API, Service Bus, Functions and PostgreSQL, and a Bicep template becoming running resources. To tell a different story, edit `FLOW_NODES`, `FLOW_STEPS`, `DEPLOY_CODE` and `DEPLOY_RESOURCES` near the end of `scripts/profile_cards.py`, or switch either scene off in `cards.toml`.
 
 Push a change and the workflow redraws everything. To try a look locally with sample data (needs Python 3.11+):
 

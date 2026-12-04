@@ -3,7 +3,7 @@
 
 [profile]
 # The split-flap departures board at the top of your profile.
-name = "Vellaisamy"
+name = "Vellaisamy K"
 role = "Senior software engineer"
 
 # Each row is a "flight": up to 6 characters of flight code, 26 of destination and 9 of remarks.
@@ -11,18 +11,18 @@ role = "Senior software engineer"
 # Add color = "green", "yellow", "red", "white" or "grey" to a row to choose your own.
 [[profile.board]]
 flight = "BE 101"
-destination = ".NET  C#  JAVA  NODE.JS"
+destination = ".NET 8  C#  ASP.NET CORE"
 remarks = "ON TIME"
 
 [[profile.board]]
-flight = "FE 202"
-destination = "REACT  ANGULAR  NEXT.JS"
-remarks = "ON TIME"
-
-[[profile.board]]
-flight = "CL 303"
-destination = "AZURE  BICEP  CONTAINERS"
+flight = "CL 202"
+destination = "AZURE  FUNCTIONS  BICEP"
 remarks = "BOARDING"
+
+[[profile.board]]
+flight = "DB 303"
+destination = "POSTGRESQL  SQL SERVER"
+remarks = "ON TIME"
 
 [[profile.board]]
 flight = "AI 404"
@@ -103,9 +103,20 @@ match_heights = [["overview", "languages"], ["repositories", "activity"]]
 [cards.banner]
 enabled = true
 
+# Two animated scenes that explain how I build on Azure. They don't use any GitHub data;
+# edit FLOW_NODES / FLOW_STEPS and DEPLOY_CODE / DEPLOY_RESOURCES in scripts/profile_cards.py to change the story.
+[cards.flow]
+enabled = true
+title = ""        # default: "Following a request through Azure"
+
+[cards.deploy]
+enabled = true
+title = ""        # default: "From Bicep to running services"
+
 [cards.skyline]
 enabled = true
 title = ""        # default: "Contribution skyline" (your past year as a 3D city; a plane flies over it)
+# The skyline also writes cards/contributions.json (dates and counts only), which your portfolio reads.
 
 [cards.overview]
 enabled = true
